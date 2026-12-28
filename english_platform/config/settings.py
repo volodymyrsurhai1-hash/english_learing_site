@@ -31,7 +31,7 @@ ALLOWED_HOSTS: list[str] = [
         (
             "*"
             if DEBUG
-            else "vsenglish.me,www.vsenglish.me,localhost,127.0.0.1,13.49.64.37"
+            else "vsenglish.me,www.vsenglish.me,localhost,127.0.0.1,70.156.9.153"
         ),
     ).split(",")
     if host.strip()
@@ -41,7 +41,7 @@ CSRF_TRUSTED_ORIGINS: list[str] = [
     origin.strip()
     for origin in os.environ.get(
         "CSRF_TRUSTED_ORIGINS",
-        "https://vsenglish.me,https://www.vsenglish.me,http://localhost,http://127.0.0.1,13.49.64.37",
+        "https://vsenglish.me,https://www.vsenglish.me,http://localhost,http://127.0.0.1,http://70.156.9.153",
     ).split(",")
     if origin.strip()
 ]

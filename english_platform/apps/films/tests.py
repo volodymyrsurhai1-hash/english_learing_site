@@ -1,6 +1,11 @@
 from pathlib import Path
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryDirectory
+from unittest.mock import MagicMock, patch
 from django.test import SimpleTestCase
+import yt_dlp
+
+from apps.films.dataclasses import DownloadConfig, DownloadResult, SubtitleConfig
+from apps.films.services import YtDlpDownloader
 
 from apps.films.subtitle_parser import (
     SentenceSplitter,
@@ -251,6 +256,90 @@ class SubtitleGrouperTests(SimpleTestCase):
             en_path.unlink(missing_ok=True)
             ru_path.unlink(missing_ok=True)
 
+
+class YtDlpDownloaderTests(SimpleTestCase):
+    def test_build_options_omits_player_client_and_ignoreerrors(self) -> None:
+        downloader = YtDlpDownloader()
+        with TemporaryDirectory() as tmp_dir:
+            config = DownloadConfig(output_dir=Path(tmp_dir))
+            opts = downloader._build_options(config, use_cookies=False)
+
+        self.assertNotIn("ignoreerrors", opts)
+        extractor_args = opts.get("extractor_args", {})
+        self.assertNotIn("youtube", extractor_args)
+
+    def test_download_retries_without_cookies_on_auth_error(self) -> None:
+        downloader = YtDlpDownloader()
+        with TemporaryDirectory() as tmp_dir:
+            config = DownloadConfig(output_dir=Path(tmp_dir))
+            auth_fail = DownloadResult(
+                title="",
+                filepath=Path(),
+                success=False,
+                error="ERROR: [youtube] The page needs to be reloaded.",
+            )
+            fallback_ok = DownloadResult(
+                title="Test Video",
+                filepath=Path(tmp_dir) / "Test Video.mp4",
+                subtitle_files=[Path(tmp_dir) / "Test Video.en.srt"],
+                success=True,
+            )
+
+            with patch.object(
+                downloader,
+                "_execute_download",
+                side_effect=[auth_fail, fallback_ok],
+            ) as mock_exec:
+                result = downloader.download(
+                    "https://www.youtube.com/watch?v=test", config
+                )
+
+        self.assertTrue(result.success)
+        self.assertEqual(mock_exec.call_count, 2)
+        self.assertTrue(mock_exec.call_args_list[0].kwargs["use_cookies"])
+        self.assertFalse(mock_exec.call_args_list[1].kwargs["use_cookies"])
+
+    def test_execute_download_succeeds_if_secondary_subtitle_fails_after_en_saved(
+        self,
+    ) -> None:
+        downloader = YtDlpDownloader()
+        with TemporaryDirectory() as tmp_dir:
+            out_dir = Path(tmp_dir)
+            video_path = out_dir / "Sample Video.mp4"
+            en_sub_path = out_dir / "Sample Video.en.srt"
+            video_path.write_bytes(b"video")
+            en_sub_path.write_text("1\n00:00:00,000 --> 00:00:01,000\nHi\n")
+
+            config = DownloadConfig(
+                output_dir=out_dir,
+                subtitle_config=SubtitleConfig(languages=["en", "ru"]),
+            )
+            info = {
+                "id": "vid123",
+                "title": "Sample Video",
+                "subtitles": {"en": [{}], "ru": [{}]},
+                "automatic_captions": {},
+            }
+
+            mock_ydl = MagicMock()
+            mock_ydl.__enter__.return_value = mock_ydl
+            mock_ydl.prepare_filename.return_value = str(out_dir / "Sample Video.mp4")
+            mock_ydl.extract_info.side_effect = [
+                info,
+                yt_dlp.utils.DownloadError("HTTP Error 429: Too Many Requests"),
+            ]
+
+            with patch("apps.films.services.yt_dlp.YoutubeDL", return_value=mock_ydl):
+                result = downloader._execute_download(
+                    "https://www.youtube.com/watch?v=vid123",
+                    config,
+                    use_cookies=False,
+                )
+
+        self.assertTrue(result.success)
+        self.assertEqual(result.filepath, video_path)
+        self.assertIn(en_sub_path, result.subtitle_files)
+
     def test_load_bilingual_subtitles_prevents_bleeding(self) -> None:
         en_content: str = (
             "1\n00:00:00,000 --> 00:00:05,000\nFirst sentence here.\n\n"
@@ -281,3 +370,87 @@ class SubtitleGrouperTests(SimpleTestCase):
         finally:
             en_path.unlink(missing_ok=True)
             ru_path.unlink(missing_ok=True)
+
+
+class YtDlpDownloaderTests(SimpleTestCase):
+    def test_build_options_omits_player_client_and_ignoreerrors(self) -> None:
+        downloader = YtDlpDownloader()
+        with TemporaryDirectory() as tmp_dir:
+            config = DownloadConfig(output_dir=Path(tmp_dir))
+            opts = downloader._build_options(config, use_cookies=False)
+
+        self.assertNotIn("ignoreerrors", opts)
+        extractor_args = opts.get("extractor_args", {})
+        self.assertNotIn("youtube", extractor_args)
+
+    def test_download_retries_without_cookies_on_auth_error(self) -> None:
+        downloader = YtDlpDownloader()
+        with TemporaryDirectory() as tmp_dir:
+            config = DownloadConfig(output_dir=Path(tmp_dir))
+            auth_fail = DownloadResult(
+                title="",
+                filepath=Path(),
+                success=False,
+                error="ERROR: [youtube] The page needs to be reloaded.",
+            )
+            fallback_ok = DownloadResult(
+                title="Test Video",
+                filepath=Path(tmp_dir) / "Test Video.mp4",
+                subtitle_files=[Path(tmp_dir) / "Test Video.en.srt"],
+                success=True,
+            )
+
+            with patch.object(
+                downloader,
+                "_execute_download",
+                side_effect=[auth_fail, fallback_ok],
+            ) as mock_exec:
+                result = downloader.download(
+                    "https://www.youtube.com/watch?v=test", config
+                )
+
+        self.assertTrue(result.success)
+        self.assertEqual(mock_exec.call_count, 2)
+        self.assertTrue(mock_exec.call_args_list[0].kwargs["use_cookies"])
+        self.assertFalse(mock_exec.call_args_list[1].kwargs["use_cookies"])
+
+    def test_execute_download_succeeds_if_secondary_subtitle_fails_after_en_saved(
+        self,
+    ) -> None:
+        downloader = YtDlpDownloader()
+        with TemporaryDirectory() as tmp_dir:
+            out_dir = Path(tmp_dir)
+            video_path = out_dir / "Sample Video.mp4"
+            en_sub_path = out_dir / "Sample Video.en.srt"
+            video_path.write_bytes(b"video")
+            en_sub_path.write_text("1\n00:00:00,000 --> 00:00:01,000\nHi\n")
+
+            config = DownloadConfig(
+                output_dir=out_dir,
+                subtitle_config=SubtitleConfig(languages=["en", "ru"]),
+            )
+            info = {
+                "id": "vid123",
+                "title": "Sample Video",
+                "subtitles": {"en": [{}], "ru": [{}]},
+                "automatic_captions": {},
+            }
+
+            mock_ydl = MagicMock()
+            mock_ydl.__enter__.return_value = mock_ydl
+            mock_ydl.prepare_filename.return_value = str(out_dir / "Sample Video.mp4")
+            mock_ydl.extract_info.side_effect = [
+                info,
+                yt_dlp.utils.DownloadError("HTTP Error 429: Too Many Requests"),
+            ]
+
+            with patch("apps.films.services.yt_dlp.YoutubeDL", return_value=mock_ydl):
+                result = downloader._execute_download(
+                    "https://www.youtube.com/watch?v=vid123",
+                    config,
+                    use_cookies=False,
+                )
+
+        self.assertTrue(result.success)
+        self.assertEqual(result.filepath, video_path)
+        self.assertIn(en_sub_path, result.subtitle_files)

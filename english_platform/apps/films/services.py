@@ -89,12 +89,10 @@ class YtDlpDownloader(VideoDownloader):
             "noplaylist": config.no_playlist,
             "quiet": False,
             "no_color": True,
-            "ignoreerrors": True,
             "windowsfilenames": True,
             "postprocessor_args": {"ffmpeg": ["-movflags", "+faststart"]},
         }
 
-        has_cookies: bool = False
         if use_cookies:
             cookie_candidates: list[str] = [
                 os.environ.get("YOUTUBE_COOKIES_PATH", ""),
@@ -120,24 +118,15 @@ class YtDlpDownloader(VideoDownloader):
                             opts["cookiefile"] = str(tmp_cookie)
                         except Exception:
                             opts["cookiefile"] = candidate
-                    has_cookies = True
                     break
 
-        extractor_args: dict[str, dict[str, list[str]]] = {
-            "youtube": {
-                "player_client": (
-                    ["mweb", "tv", "web_safari", "web"]
-                    if has_cookies
-                    else ["mweb", "tv", "web_safari", "ios", "web"]
-                )
-            }
-        }
-
+        extractor_args: dict[str, dict[str, list[str]]] = {}
         pot_provider_url: str = os.environ.get("YOUTUBE_POT_PROVIDER_URL", "")
         if pot_provider_url:
             extractor_args["youtubepot-bgutilhttp"] = {"base_url": [pot_provider_url]}
 
-        opts["extractor_args"] = extractor_args
+        if extractor_args:
+            opts["extractor_args"] = extractor_args
 
         proxy: str = os.environ.get("YOUTUBE_PROXY", "")
         if proxy:
@@ -225,6 +214,28 @@ class YtDlpDownloader(VideoDownloader):
             ]
         )
 
+    def _resolve_downloaded_filepath(
+        self, prepared_path: Path, config: DownloadConfig
+    ) -> Path:
+        filepath = prepared_path.with_suffix(f".{config.video_format}")
+        if not filepath.exists() and config.output_dir.exists():
+            for file_path in config.output_dir.iterdir():
+                if (
+                    file_path.is_file()
+                    and file_path.name.startswith(prepared_path.stem)
+                    and file_path.suffix in [".mp4", ".mkv", ".webm"]
+                ):
+                    return file_path
+        return filepath
+
+    def _has_english_subtitle_file(self, subtitle_files: list[Path]) -> bool:
+        return any(
+            ".en." in file_path.name.lower()
+            or ".en-" in file_path.name.lower()
+            or ".en_" in file_path.name.lower()
+            for file_path in subtitle_files
+        )
+
     def _execute_download(
         self, url: str, config: DownloadConfig, use_cookies: bool
     ) -> DownloadResult:
@@ -260,33 +271,40 @@ class YtDlpDownloader(VideoDownloader):
                         error=error_msg,
                     )
 
-                info = ydl.extract_info(url, download=True)
-                if info is None:
-                    return DownloadResult(
-                        title="",
-                        filepath=Path(),
-                        success=False,
-                        error="Failed to download video",
-                    )
-
                 title: str = info.get("title", "Unknown")
-                prepared_filename: str = ydl.prepare_filename(info)
-                prepared_path = Path(prepared_filename)
-                filepath = prepared_path.with_suffix(f".{config.video_format}")
-
-                if not filepath.exists() and config.output_dir.exists():
-                    for file_path in config.output_dir.iterdir():
-                        if (
-                            file_path.is_file()
-                            and file_path.name.startswith(prepared_path.stem)
-                            and file_path.suffix in [".mp4", ".mkv", ".webm"]
-                        ):
-                            filepath = file_path
-                            break
-
+                prepared_path = Path(ydl.prepare_filename(info))
                 sub_format = (
                     config.subtitle_config.format if config.subtitle_config else "srt"
                 )
+
+                try:
+                    downloaded_info: dict[str, Any] | None = ydl.extract_info(
+                        url, download=True
+                    )
+                    if downloaded_info is not None:
+                        info = downloaded_info
+                        title = info.get("title", title)
+                        prepared_path = Path(ydl.prepare_filename(info))
+                except yt_dlp.utils.DownloadError as exc:
+                    filepath = self._resolve_downloaded_filepath(prepared_path, config)
+                    subtitle_files = self._collect_subtitle_files(
+                        info, prepared_path, sub_format
+                    )
+                    if filepath.exists() and self._has_english_subtitle_file(
+                        subtitle_files
+                    ):
+                        logger.warning(
+                            "Non-fatal download error after saving video and English subtitles: %s",
+                            exc,
+                        )
+                        return DownloadResult(
+                            title=title,
+                            filepath=filepath,
+                            subtitle_files=subtitle_files,
+                        )
+                    raise
+
+                filepath = self._resolve_downloaded_filepath(prepared_path, config)
                 subtitle_files = self._collect_subtitle_files(
                     info, prepared_path, sub_format
                 )
